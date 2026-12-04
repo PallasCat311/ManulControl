@@ -8,7 +8,8 @@ import re
 import sys
 import tempfile
 
-ROOT = Path.home() / ".local/share/manul-control"
+PACKAGE = Path("/usr/lib/manul-control") if os.environ.get("MANUL_CONTROL_DEB") == "1" else None
+ROOT = Path.home() / ".local/share" / ("manul-control-deb" if PACKAGE else "manul-control")
 VERSIONS = ROOT / "versions"
 STATE = ROOT / "installed.json"
 
@@ -43,19 +44,40 @@ def locked():
         yield
 
 
+def application(version):
+    version_number(version)
+    if PACKAGE and version == (PACKAGE / "VERSION").read_text().strip():
+        return PACKAGE
+    return VERSIONS / version
+
+
 def installed():
+    if PACKAGE:
+        base = (PACKAGE / "VERSION").read_text().strip()
+        if not STATE.exists():
+            return dict(current=base, previous=None)
     state = json.loads(STATE.read_text())
     version_number(state["current"])
     if state["previous"]:
         version_number(state["previous"])
+    if PACKAGE and state.get("package") != base:
+        # A system upgrade replaces the old bundled version. Keep a newer user update.
+        current = state["current"]
+        if current == base or not (application(current) / "main.py").is_file():
+            return dict(current=base, previous=None)
+        if version_number(current) > version_number(base):
+            return dict(current=current, previous=base)
+        return dict(current=base, previous=current)
     return state
 
 
 def activate(current, previous):
-    version_number(current)
-    if not (VERSIONS / current / "main.py").is_file():
+    if not (application(current) / "main.py").is_file():
         raise RuntimeError("Файлы выбранной версии отсутствуют.")
-    data = json.dumps(dict(current=current, previous=previous)) + "\n"
+    state = dict(current=current, previous=previous)
+    if PACKAGE:
+        state["package"] = (PACKAGE / "VERSION").read_text().strip()
+    data = json.dumps(state) + "\n"
     atomic_write(STATE, data.encode(), 0o600)
 
 
@@ -74,5 +96,5 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--rollback"]:
         print("При следующем запуске откроется версия", rollback())
     else:
-        program = VERSIONS / installed()["current"] / "main.py"
+        program = application(installed()["current"]) / "main.py"
         os.execv("/usr/bin/python3", ["/usr/bin/python3", "-IB", str(program), *sys.argv[1:]])

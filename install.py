@@ -11,7 +11,7 @@ import tempfile
 
 SOURCE = Path(__file__).resolve().parent
 sys.path.insert(0, str(SOURCE))
-from launcher import ROOT, STATE, VERSIONS, activate, atomic_write, installed, locked, version_number
+from launcher import PACKAGE, ROOT, STATE, VERSIONS, activate, atomic_write, installed, locked, version_number
 
 LEGACY = ("main.py", "interface.py", "hardware.py", "fan_control.py", "night_palette.py",
           "configure-fan.sh", "icon.svg", "style.qss")
@@ -21,6 +21,10 @@ FILES = LEGACY + ("VERSION", "requirements.lock", "launcher.py", "install.py", "
 
 def libraries(source, wheels):
     lock = source / "requirements.lock"
+    if PACKAGE:
+        if lock.read_bytes() != (PACKAGE / lock.name).read_bytes():
+            raise RuntimeError("Для новой версии библиотек установите свежий DEB из GitHub Releases.")
+        return PACKAGE / "lib"
     path = ROOT / "libraries" / hashlib.sha256(lock.read_bytes()).hexdigest()
     if path.is_dir():
         return path
@@ -74,7 +78,7 @@ def install(source, wheels=None, expected=None):
     version_number(version)
     with locked():
         VERSIONS.mkdir(exist_ok=True)
-        state = installed() if STATE.exists() else None
+        state = installed() if PACKAGE or STATE.exists() else None
         current = state["current"] if state else None
         if expected and (current != expected or version_number(version) <= version_number(current)):
             raise RuntimeError("Версия изменилась. Повторите проверку.")
@@ -87,9 +91,10 @@ def install(source, wheels=None, expected=None):
         folder = stage(source, version, FILES, libraries(source, wheels))
         if not state:
             activate(current or version, None)
-        atomic_write(ROOT / "icon.svg", (folder / "icon.svg").read_bytes())
-        atomic_write(ROOT / "main.py", (folder / "launcher.py").read_bytes())
-        desktop_entry(folder)
+        if not PACKAGE:
+            atomic_write(ROOT / "icon.svg", (folder / "icon.svg").read_bytes())
+            atomic_write(ROOT / "main.py", (folder / "launcher.py").read_bytes())
+            desktop_entry(folder)
         if current and current != version:
             activate(version, current)
     return version

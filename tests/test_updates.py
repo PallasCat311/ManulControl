@@ -53,3 +53,25 @@ class Updates(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     launcher.rollback()
                 self.assertEqual(launcher.installed()["current"], "6.3.0")
+
+    def test_system_package_update_and_rollback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "system"
+            package.mkdir()
+            (package / "main.py").touch()
+            (package / "VERSION").write_text("6.4.1")
+            versions = root / "versions"
+            update = versions / "6.4.2"
+            update.mkdir(parents=True)
+            (update / "main.py").touch()
+            with patch.multiple(launcher, ROOT=root, PACKAGE=package, VERSIONS=versions,
+                                STATE=root / "installed.json"):
+                self.assertEqual(launcher.installed(), dict(current="6.4.1", previous=None))
+                launcher.activate("6.4.2", "6.4.1")
+                self.assertEqual(launcher.application(launcher.rollback()), package)
+                self.assertEqual(launcher.application(launcher.rollback()), update)
+                (package / "VERSION").write_text("6.5.0")
+                self.assertEqual(launcher.installed(), dict(current="6.5.0", previous="6.4.2"))
+                self.assertEqual(launcher.rollback(), "6.4.2")
+                self.assertEqual(launcher.rollback(), "6.5.0")

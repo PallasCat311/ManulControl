@@ -1,0 +1,3 @@
+#!/bin/sh
+export MANUL_CONTROL_DEB=1
+exec /usr/bin/python3 -IB /usr/lib/manul-control/launcher.py "$@"
