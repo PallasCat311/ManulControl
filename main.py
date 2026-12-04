@@ -10,6 +10,7 @@ APPDIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APPDIR / "lib"))
 sys.path.insert(0, str(APPDIR))
 import hardware as hw
+from fan_control import model
 
 
 def snapshot():
@@ -17,10 +18,6 @@ def snapshot():
     time.sleep(.25)
     return {**hw.metrics(), "root": hw.storage(), "sensors": hw.sensors(), "power": hw.power(),
             "graphics": hw.gpu_runtime(hw.display_devices()), "model": model(), "cpu_model": hw.cpu_model()}
-
-
-def model():
-    return hw.read(Path("/sys/class/dmi/id/product_version")) or hw.read(Path("/sys/class/dmi/id/product_name")) or "Linux"
 
 
 def main():

@@ -46,7 +46,7 @@ def sensors(sys=Path("/sys")):
     rpm = None
     for chip in (sys / "class/hwmon").glob("hwmon*"):
         name = read(chip / "name")
-        if name not in ("coretemp", "thinkpad"):
+        if name not in ("coretemp", "thinkpad", "k10temp", "zenpower"):
             continue
         if name == "thinkpad":
             rpm = number(chip / "fan1_input")
@@ -60,6 +60,8 @@ def sensors(sys=Path("/sys")):
             value /= 1000
             if name == "coretemp" and label.startswith("Package id"):
                 package = value
+            elif name in ("k10temp", "zenpower") and label in ("Tctl", "Tdie"):
+                package = value if package is None else max(package, value)
             elif name == "coretemp" and label.startswith("Core "):
                 cores.append((label, value))
             elif name == "thinkpad":

@@ -22,3 +22,7 @@ QPushButton#primary:disabled { background: #26332d; color: #8ca99a; border-color
 QToolTip { color: #c5e1ce; background-color: #26332d; border: 1px solid #45564b; padding: 4px; }
 QScrollBar { background: #1a2420; }
 QScrollBar::handle { background: #8ca99a; border-radius: 4px; min-height: 16px; }
+#card QPushButton#diagnostic { background: #26332d; border: 1px solid #45564b; border-radius: 5px; padding: 6px 10px; }
+#card QPushButton#diagnostic:hover { background: #345543; }
+QPlainTextEdit { background: #1a2420; border: 1px solid #45564b; padding: 8px; }
+QRadioButton:disabled { color: #849b8e; }
