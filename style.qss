@@ -9,6 +9,7 @@ QFrame#card { background: #1a2420; border: 1px solid #35443b; border-radius: 6px
 QLabel#metricTitle, QLabel#reading { font-weight: 600; }
 QLabel#sectionTitle { font-size: 16px; font-weight: 650; }
 QLabel#value { font-size: 30px; font-weight: 650; color: #c0e7c6; }
+QLabel#watts { font-size: 23px; font-weight: 600; color: #85d5bf; }
 QLabel#detail { color: #a2b9ac; font-size: 12px; }
 #card QProgressBar { background: #26332d; border: none; border-radius: 2px; }
 QProgressBar::chunk { background: #60aa99; border-radius: 2px; }

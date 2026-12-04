@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import shutil
 import sys
+import time
 
 import psutil
 from PySide6.QtCore import QPointF, QProcess, Qt, QTimer
@@ -75,10 +76,25 @@ class Metric(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(17, 13, 17, 13)
         layout.setSpacing(5)
-        layout.addWidget(label(title, "metricTitle"))
+        headings = QHBoxLayout()
+        headings.addWidget(label(title, "metricTitle"))
+        layout.addLayout(headings)
         self.value = label("—", "value")
         self.detail = label("", "detail")
-        layout.addWidget(self.value)
+        values = QHBoxLayout()
+        values.addWidget(self.value)
+        if graph:
+            headings.addStretch()
+            headings.addWidget(label("Мощность", "metricTitle"))
+            values.addStretch()
+            self.watts = label("— Вт", "watts")
+            self.watts.setAccessibleName("Мощность процессора")
+            values.addWidget(self.watts)
+            self.enable = QPushButton("Включить")
+            self.enable.setObjectName("diagnostic")
+            self.enable.setAccessibleName("Включить измерение мощности процессора")
+            values.addWidget(self.enable)
+        layout.addLayout(values)
         layout.addWidget(self.detail)
         layout.addStretch()
         self.indicator = Trend() if graph else bar(title)
@@ -450,6 +466,14 @@ class Window(QMainWindow):
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         self.cpu = Metric("Процессор", graph=True)
+        self.meter = hw.PackagePower(hw.package_zone())
+        self.reader = QProcess(self)
+        self.reader.readyReadStandardOutput.connect(self.read_energy)
+        self.reader.finished.connect(self.power_stopped)
+        self.reader.errorOccurred.connect(self.power_stopped)
+        self.cpu.enable.clicked.connect(self.enable_power)
+        self.last_energy = 0
+        self.cpu.enable.setToolTip("Разрешить чтение счётчика энергии через Polkit до закрытия окна.")
         self.mem = Metric("Оперативная память")
         self.disk = Metric("Системный раздел  /")
         for i, metric in enumerate((self.cpu, self.mem, self.disk)):
@@ -512,7 +536,53 @@ class Window(QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
+    def show_watts(self, watts, hint=""):
+        self.cpu.watts.setText("— Вт" if watts is None else dec(watts) + " Вт")
+        self.cpu.watts.setToolTip(hint or "Средняя мощность процессора за последний интервал (около 1 с). "
+                                 "Включает встроенную графику, если она входит в домен CPU Package.")
+
+    def poll_power(self):
+        if self.reader.state() != QProcess.ProcessState.NotRunning:
+            if time.monotonic() - self.last_energy > 3:
+                self.show_watts(None, "Ожидание показаний счётчика энергии")
+            return
+        zone = self.meter.zone
+        locked = bool(zone and (zone / "energy_uj").exists() and not os.access(zone / "energy_uj", os.R_OK))
+        self.cpu.enable.setVisible(locked)
+        self.cpu.watts.setVisible(not locked)
+        watts = self.meter.sample()
+        hint = "" if self.meter.previous else "Счётчик энергии процессора недоступен"
+        self.show_watts(watts, hint)
+
+    def enable_power(self):
+        if not self.meter.zone or self.reader.state() != QProcess.ProcessState.NotRunning:
+            return
+        self.cpu.enable.hide()
+        self.cpu.watts.show()
+        self.meter.previous = None
+        self.show_watts(None, "Подтвердите доступ в системном окне")
+        self.reader.start("/usr/bin/pkexec", ["--disable-internal-agent", "/usr/bin/python3",
+                                            "-ISBu", "-c", hw.POWER_READER, self.meter.zone.name])
+
+    def read_energy(self):
+        while self.reader.canReadLine():
+            try:
+                stamp, energy = bytes(self.reader.readLine()).split()
+                self.last_energy = float(stamp)
+                watts = self.meter.measure(int(energy), self.last_energy)
+            except ValueError:
+                self.meter.previous = None
+                watts = None
+            self.show_watts(watts)
+
+    def power_stopped(self, *_):
+        self.meter.previous = None
+        self.show_watts(None)
+        self.cpu.enable.setToolTip("Чтение остановлено или доступ не предоставлен. Нажмите для повтора.")
+        self.poll_power()
+
     def fast(self, first=False):
+        self.poll_power()
         # The initial call primes psutil for the first one-second CPU sample.
         load = psutil.cpu_percent(interval=None)
         if first:
@@ -622,6 +692,9 @@ class Window(QMainWindow):
             return
         for timer in self.clocks:
             timer.stop()
+        self.reader.closeWriteChannel()
+        if self.reader.state() != QProcess.ProcessState.NotRunning:
+            self.reader.waitForFinished(350)
         self.deadline.stop()
         if self.command.state() != QProcess.ProcessState.NotRunning:
             self.command.kill()

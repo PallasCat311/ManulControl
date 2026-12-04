@@ -1,6 +1,8 @@
 """Read-only Linux telemetry. Values that the kernel does not export remain None."""
 from pathlib import Path
 
+import time
+
 import psutil
 
 
@@ -16,6 +18,64 @@ def number(path):
         return int(read(path))
     except (TypeError, ValueError):
         return None
+
+
+def package_zone(root=Path("/sys/class/powercap")):
+    # Prefer MSR over MMIO. Both may describe the same physical package.
+    for driver in ("intel-rapl", "intel-rapl-mmio", "amd-rapl"):
+        for zone in sorted(root.glob(driver + ":*")):
+            if zone.name.count(":") == 1 and read(zone / "name") == "package-0":
+                return zone
+    return None
+
+
+class PackagePower:
+    """Average watts between monotonic samples of the package energy counter."""
+    def __init__(self, zone):
+        self.zone = zone
+        self.limit = number(zone / "max_energy_range_uj") if zone else None
+        self.previous = None
+
+    def sample(self):
+        return self.measure(number(self.zone / "energy_uj") if self.zone else None, time.monotonic())
+
+    def measure(self, energy, now):
+        previous = self.previous
+        self.previous = None
+        if energy is None or energy < 0 or (self.limit and energy > self.limit):
+            return None
+        self.previous = (energy, now)
+        if previous is None:
+            return None
+        old, then = previous
+        elapsed = now - then
+        if not 0 < elapsed <= 4:
+            return None
+        delta = energy - old
+        if delta < 0:
+            if not self.limit or old < self.limit * .9 or energy > self.limit * .1:
+                return None
+            delta += self.limit
+        watts = delta / (elapsed * 1_000_000)
+        return watts if watts <= 2000 else None
+
+
+# Run only this fixed reader under Polkit, with isolated standard-library imports.
+# EOF on stdin ends the session even if the window crashes. No sysfs permissions change.
+POWER_READER = r"""
+import pathlib, re, select, sys, time
+name = sys.argv[1]
+if not re.fullmatch(r'(intel-rapl(?:-mmio)?|amd-rapl):[0-9]+', name):
+    sys.exit(1)
+zone = pathlib.Path('/sys/class/powercap') / name
+if (zone / 'name').read_text().strip() != 'package-0':
+    sys.exit(1)
+while True:
+    energy = int((zone / 'energy_uj').read_text())
+    print(time.monotonic(), energy, flush=True)
+    if select.select([sys.stdin], [], [], 1)[0]:
+        break
+"""
 
 
 def cpu_model():
