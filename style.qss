@@ -1,0 +1,24 @@
+QWidget { color: #c5e1ce; background-color: #121a17; selection-color: #c5e1ce; selection-background-color: #345543; }
+QFrame#header { background: #18382f; }
+#header QLabel { background: transparent; color: #c5e1ce; }
+QLabel#brand { font-size: 19px; font-weight: 650; }
+QLabel#version { font-size: 13px; color: #a2ceb0; }
+QLabel#title { font-size: 26px; font-weight: 650; }
+QFrame#card { background: #1a2420; border: 1px solid #35443b; border-radius: 6px; }
+#card QWidget { background: transparent; }
+QLabel#metricTitle, QLabel#reading { font-weight: 600; }
+QLabel#sectionTitle { font-size: 16px; font-weight: 650; }
+QLabel#value { font-size: 30px; font-weight: 650; color: #c0e7c6; }
+QLabel#detail { color: #a2b9ac; font-size: 12px; }
+#card QProgressBar { background: #26332d; border: none; border-radius: 2px; }
+QProgressBar::chunk { background: #60aa99; border-radius: 2px; }
+QDialog QPushButton { background: #26332d; border: 1px solid #45564b; border-radius: 5px; padding: 6px 10px; }
+QDialog QPushButton:hover { background: #345543; }
+QDialog QPushButton:disabled { color: #8ca99a; }
+QPushButton#primary { background: #c0e7c6; color: #153e2f; border-radius: 5px; padding: 6px 12px; border: 1px solid #a2ceb0; }
+QPushButton#primary:hover { background: #a2ceb0; }
+QPushButton#primary:focus { border: 2px solid #60aa99; }
+QPushButton#primary:disabled { background: #26332d; color: #8ca99a; border-color: #45564b; }
+QToolTip { color: #c5e1ce; background-color: #26332d; border: 1px solid #45564b; padding: 4px; }
+QScrollBar { background: #1a2420; }
+QScrollBar::handle { background: #8ca99a; border-radius: 4px; min-height: 16px; }

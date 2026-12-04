@@ -1,0 +1,6 @@
+polkit.addRule(function(action, subject) {
+    if (action.id === "ru.pallascad.manulcontrol.fan.set-mode" &&
+        subject.user === @USER@ && subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

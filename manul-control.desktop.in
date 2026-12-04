@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Manul Control
+Comment=System monitoring and ThinkPad fan control
+Comment[ru]=Мониторинг системы и управление вентилятором ThinkPad
+Exec=/usr/bin/python3 -IB "@ROOT@/main.py"
+Icon=@ROOT@/icon.svg
+Terminal=false
+StartupWMClass=manul-control
+Categories=System;Monitor;
+Keywords=CPU;RAM;Battery;Temperature;ThinkPad;Fan;
+Keywords[ru]=процессор;память;батареи;температура;датчики;вентилятор;охлаждение;обороты;
