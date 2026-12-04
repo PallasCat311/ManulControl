@@ -4,7 +4,6 @@ from pathlib import Path
 import os
 import shutil
 import sys
-import time
 
 import psutil
 from PySide6.QtCore import QPointF, QProcess, Qt, QTimer
@@ -467,13 +466,13 @@ class Window(QMainWindow):
         grid.setHorizontalSpacing(10)
         self.cpu = Metric("Процессор", graph=True)
         self.meter = hw.PackagePower(hw.package_zone())
-        self.reader = QProcess(self)
-        self.reader.readyReadStandardOutput.connect(self.read_energy)
-        self.reader.finished.connect(self.power_stopped)
-        self.reader.errorOccurred.connect(self.power_stopped)
+        self.power_client = hw.PowerClient(hw.power_socket(os.getuid()))
+        self.power_setup = QProcess(self)
+        self.power_setup.finished.connect(self.power_configured)
+        self.power_setup.errorOccurred.connect(self.power_setup_error)
+        self.cpu.enable.setText("Настроить")
         self.cpu.enable.clicked.connect(self.enable_power)
-        self.last_energy = 0
-        self.cpu.enable.setToolTip("Разрешить чтение счётчика энергии через Polkit до закрытия окна.")
+        self.cpu.enable.setToolTip("Один раз разрешить автоматическое измерение мощности для этого профиля.")
         self.mem = Metric("Оперативная память")
         self.disk = Metric("Системный раздел  /")
         for i, metric in enumerate((self.cpu, self.mem, self.disk)):
@@ -542,44 +541,37 @@ class Window(QMainWindow):
                                  "Включает встроенную графику, если она входит в домен CPU Package.")
 
     def poll_power(self):
-        if self.reader.state() != QProcess.ProcessState.NotRunning:
-            if time.monotonic() - self.last_energy > 3:
-                self.show_watts(None, "Ожидание показаний счётчика энергии")
-            return
         zone = self.meter.zone
         locked = bool(zone and (zone / "energy_uj").exists() and not os.access(zone / "energy_uj", os.R_OK))
-        self.cpu.enable.setVisible(locked)
-        self.cpu.watts.setVisible(not locked)
-        watts = self.meter.sample()
-        hint = "" if self.meter.previous else "Счётчик энергии процессора недоступен"
-        self.show_watts(watts, hint)
+        if locked:
+            watts = self.power_client.poll()
+        else:
+            self.power_client.close()
+            watts = self.meter.sample()
+        setup = locked and self.power_client.stream is None
+        self.cpu.enable.setVisible(setup)
+        self.cpu.watts.setVisible(not setup)
+        self.show_watts(watts, "" if watts is not None else "Ожидание показаний счётчика энергии")
 
     def enable_power(self):
-        if not self.meter.zone or self.reader.state() != QProcess.ProcessState.NotRunning:
+        if self.power_setup.state() != QProcess.ProcessState.NotRunning:
             return
-        self.cpu.enable.hide()
-        self.cpu.watts.show()
-        self.meter.previous = None
-        self.show_watts(None, "Подтвердите доступ в системном окне")
-        self.reader.start("/usr/bin/pkexec", ["--disable-internal-agent", "/usr/bin/python3",
-                                            "-ISBu", "-c", hw.POWER_READER, self.meter.zone.name])
+        self.cpu.enable.setEnabled(False)
+        self.power_setup.start("/usr/bin/pkexec", ["--disable-internal-agent", "/usr/bin/python3",
+                                                 "-IB", str(HERE / "hardware.py"), "setup-power"])
 
-    def read_energy(self):
-        while self.reader.canReadLine():
-            try:
-                stamp, energy = bytes(self.reader.readLine()).split()
-                self.last_energy = float(stamp)
-                watts = self.meter.measure(int(energy), self.last_energy)
-            except ValueError:
-                self.meter.previous = None
-                watts = None
-            self.show_watts(watts)
+    def power_setup_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.cpu.enable.setEnabled(True)
+            QMessageBox.warning(self, "Мощность", "Не удалось запустить pkexec.")
 
-    def power_stopped(self, *_):
-        self.meter.previous = None
-        self.show_watts(None)
-        self.cpu.enable.setToolTip("Чтение остановлено или доступ не предоставлен. Нажмите для повтора.")
+    def power_configured(self, code, status):
+        self.cpu.enable.setEnabled(True)
+        self.power_client.retry = 0
         self.poll_power()
+        if code and code != 126:
+            detail = bytes(self.power_setup.readAllStandardError()).decode(errors="replace").strip()
+            QMessageBox.warning(self, "Мощность", detail or "Не удалось настроить измерение мощности.")
 
     def fast(self, first=False):
         self.poll_power()
@@ -692,9 +684,7 @@ class Window(QMainWindow):
             return
         for timer in self.clocks:
             timer.stop()
-        self.reader.closeWriteChannel()
-        if self.reader.state() != QProcess.ProcessState.NotRunning:
-            self.reader.waitForFinished(350)
+        self.power_client.close()
         self.deadline.stop()
         if self.command.state() != QProcess.ProcessState.NotRunning:
             self.command.kill()

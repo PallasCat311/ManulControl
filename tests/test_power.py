@@ -1,5 +1,8 @@
 from pathlib import Path
-import subprocess
+import socket
+import threading
+import time
+from unittest.mock import Mock
 import tempfile
 import unittest
 
@@ -34,15 +37,45 @@ class PowerTests(unittest.TestCase):
         self.assertEqual(meter.measure(3_000_000, 1), 5)
         self.assertIsNone(meter.measure(1_000_000, 2))
 
-    def test_reader_exits_on_closed_input(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            zone = Path(tmp) / "intel-rapl:0"
-            zone.mkdir()
-            (zone / "name").write_text("package-0")
-            (zone / "energy_uj").write_text("4200000")
-            script = hw.POWER_READER.replace("/sys/class/powercap", tmp)
-            args = ["/usr/bin/python3", "-ISBu", "-c", script]
-            result = subprocess.run(args + [zone.name], input="", text=True, capture_output=True,
-                                    timeout=3, check=True)
-            self.assertEqual(result.stdout.split()[1], "4200000")
-            self.assertNotEqual(subprocess.run(args + ["../bad"]).returncode, 0)
+    def test_private_socket(self):
+        units = hw.power_units(1234)
+        config = units["manul-power-1234.socket"]
+        self.assertIn("SocketUser=1234", config)
+        self.assertIn("SocketMode=0600", config)
+        self.assertIn(hw.power_socket(1234), config)
+
+    def test_automatic_connection_and_exit(self):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
+            path = str(Path(tmp) / "test.sock")
+            client = hw.PowerClient(path)
+            self.assertIsNone(client.poll())
+            listener.bind(path)
+            listener.listen()
+            client.retry = 0
+            self.assertIsNone(client.poll())
+            with listener.accept()[0] as stream:
+                meter = Mock()
+                meter.sample.return_value = 8.4321
+                worker = threading.Thread(target=hw.serve_power, args=(stream, meter), daemon=True)
+                worker.start()
+                for _ in range(50):
+                    if client.poll() is not None:
+                        break
+                    time.sleep(.01)
+                self.assertEqual(client.watts, 8.4)
+                client.close()
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+
+    def test_partial_read_and_disconnect(self):
+        client = hw.PowerClient("unused")
+        client.stream, peer = socket.socketpair()
+        client.stream.setblocking(False)
+        client.last = time.monotonic()
+        with peer:
+            peer.sendall(b"1.0\n2.")
+            self.assertEqual(client.poll(), 1.0)
+            peer.sendall(b"5\n")
+            self.assertEqual(client.poll(), 2.5)
+        self.assertIsNone(client.poll())
+        self.assertIsNone(client.stream)

@@ -1,6 +1,12 @@
 """Read-only Linux telemetry. Values that the kernel does not export remain None."""
 from pathlib import Path
 
+import os
+import select
+import socket
+import subprocess
+import sys
+import tempfile
 import time
 
 import psutil
@@ -60,22 +66,146 @@ class PackagePower:
         return watts if watts <= 2000 else None
 
 
-# Run only this fixed reader under Polkit, with isolated standard-library imports.
-# EOF on stdin ends the session even if the window crashes. No sysfs permissions change.
-POWER_READER = r"""
-import pathlib, re, select, sys, time
-name = sys.argv[1]
-if not re.fullmatch(r'(intel-rapl(?:-mmio)?|amd-rapl):[0-9]+', name):
-    sys.exit(1)
-zone = pathlib.Path('/sys/class/powercap') / name
-if (zone / 'name').read_text().strip() != 'package-0':
-    sys.exit(1)
-while True:
-    energy = int((zone / 'energy_uj').read_text())
-    print(time.monotonic(), energy, flush=True)
-    if select.select([sys.stdin], [], [], 1)[0]:
-        break
-"""
+POWER_HELPER = Path("/usr/local/lib/manul-control/power.py")
+UNITS = Path("/etc/systemd/system")
+
+
+def power_socket(uid):
+    return f"/run/manul-power-{uid}.sock"
+
+
+def power_units(uid):
+    name = f"manul-power-{uid}"
+    return {name + ".socket": f"""[Unit]
+Description=Manul Control CPU power socket for UID {uid}
+
+[Socket]
+ListenStream={power_socket(uid)}
+SocketUser={uid}
+SocketMode=0600
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+""", name + "@.service": f"""[Unit]
+Description=Manul Control CPU power measurement
+
+[Service]
+ExecStart=/usr/bin/python3 -IB {POWER_HELPER} serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+"""}
+
+
+def serve_power(stream, meter):
+    # One connection per window. Never accept commands or expose raw energy samples.
+    while True:
+        watts = meter.sample()
+        message = "-" if watts is None else f"{watts:.1f}"
+        try:
+            stream.sendall((message + "\n").encode("ascii"))
+            if select.select([stream], [], [], 1)[0]:
+                return
+        except OSError:
+            return
+
+
+class PowerClient:
+    def __init__(self, path):
+        self.path = path
+        self.stream = None
+        self.buffer = b""
+        self.last = 0
+        self.watts = None
+        self.retry = 0
+
+    def close(self):
+        if self.stream is not None:
+            self.stream.close()
+        self.stream = None
+        self.buffer = b""
+        self.watts = None
+
+    def poll(self):
+        now = time.monotonic()
+        if now < self.retry:
+            return None
+        try:
+            if self.stream is None:
+                self.stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.stream.setblocking(False)
+                self.stream.connect(self.path)
+                self.last = now
+            try:
+                data = self.stream.recv(4096)
+            except BlockingIOError:
+                data = None
+            if data == b"" or now - self.last > 5:
+                raise ConnectionError
+            if data:
+                self.buffer += data
+                if len(self.buffer) > 8192:
+                    raise ValueError
+                *lines, self.buffer = self.buffer.split(b"\n")
+                if lines:
+                    self.last = now
+                    self.watts = None if lines[-1] == b"-" else float(lines[-1])
+            return self.watts
+        except (OSError, ValueError):
+            self.close()
+            self.retry = now + 3
+            return None
+
+
+def setup_power(remove=False):
+    uid = int(os.environ["PKEXEC_UID"])
+    if uid <= 0 or os.geteuid() != 0:
+        raise RuntimeError("Запустите настройку через Polkit из обычного профиля.")
+    units = power_units(uid)
+    unit = f"manul-power-{uid}.socket"
+
+    def ctl(*args):
+        subprocess.run(["/usr/bin/systemctl", *args], check=True)
+
+    if remove:
+        ctl("disable", "--now", unit)
+        for name in units:
+            (UNITS / name).unlink(missing_ok=True)
+        ctl("daemon-reload")
+        if not any(UNITS.glob("manul-power-*.socket")):
+            POWER_HELPER.unlink(missing_ok=True)
+        return
+    zone = package_zone()
+    if not zone or number(zone / "energy_uj") is None:
+        raise RuntimeError("Счётчик энергии процессора недоступен.")
+    POWER_HELPER.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    for folder in (POWER_HELPER.parent, *POWER_HELPER.parent.parents, UNITS, *UNITS.parents):
+        if folder.resolve() != folder or folder.stat().st_uid or folder.stat().st_mode & 0o022:
+            raise RuntimeError(f"Проверьте права на {folder}")
+    files = {POWER_HELPER: Path(__file__).read_bytes()}
+    files.update({UNITS / name: text.encode() for name, text in units.items()})
+    for dest, data in files.items():
+        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
+            tmp.write(data)
+            os.fchmod(tmp.fileno(), 0o644)
+        os.replace(tmp.name, dest)
+    ctl("daemon-reload")
+    ctl("enable", "--now", unit)
 
 
 def cpu_model():
@@ -197,3 +327,12 @@ def nvidia_args(card):
         return ["--id=" + card["address"], "--query-gpu=utilization.gpu,temperature.gpu",
                 "--format=csv,noheader,nounits"]
     return None
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["serve"]:
+        with socket.socket(fileno=0) as stream:
+            serve_power(stream, PackagePower(package_zone()))
+    elif sys.argv[1:] in (["setup-power"], ["remove-power"]):
+        setup_power(sys.argv[1] == "remove-power")
+    else:
+        raise SystemExit(2)
